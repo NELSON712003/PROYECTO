@@ -1,0 +1,211 @@
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>REFICARGA EU - Universal</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --tx:#14181f; --ac:#0a6cff; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#12151a; --card:#1c2128; --tx:#e8ecf1; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--tx); }
+  header { padding:12px 16px; font-weight:600; display:flex; justify-content:space-between; align-items:center; }
+  header a { color:var(--ac); font-size:14px; text-decoration:none; }
+  #mapa { height:45vh; }
+  table { width:100%; border-collapse:collapse; margin-top:8px; font-size:15px; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid #8883; }
+  .panel { padding:16px; max-width:480px; margin:auto; }
+  .card { background:var(--card); border-radius:12px; padding:16px; margin-bottom:12px; }
+  input, button { width:100%; padding:14px; font-size:16px; border-radius:10px; border:1px solid #8884; margin-top:8px; background:var(--card); color:var(--tx); }
+  button { background:var(--ac); color:#fff; border:0; font-weight:600; }
+  #estado { font-size:14px; opacity:.8; margin-top:8px; }
+</style>
+</head>
+<body>
+<header><span><b style="font-size:17px">REFICARGA EU - Universal</b><br><small id="titulo" style="opacity:.7;font-weight:400">Flota en vivo</small></span><a id="cambio" href="#conductor">Modo conductor</a></header>
+
+<div id="vistaMapa">
+  <div class="panel" style="padding-bottom:0">
+    <div class="card">
+      <b>Invitar conductor</b>
+      <input id="telConductor" type="tel" inputmode="tel" placeholder="Celular del conductor (ej. 300 123 4567)">
+      <input id="nombreConductor" placeholder="Placa o nombre (opcional)">
+      <button id="btnWa">Enviar enlace por WhatsApp</button>
+    </div>
+  </div>
+  <div id="mapa"></div>
+  <div class="panel" style="max-width:720px">
+    <div class="card" style="overflow-x:auto">
+      <b>Conductores</b>
+      <table>
+        <thead><tr><th>Conductor</th><th>Estado</th><th>Última entrega</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div id="vistaConductor" class="panel" hidden>
+  <div class="card">
+    <b>Conductor</b>
+    <input id="vehiculo" placeholder="Placa o nombre del vehículo">
+    <button id="btnGps">Iniciar envío de ubicación</button>
+    <div id="estado"></div>
+  </div>
+  <div class="card">
+    <b>Foto del sticker de entrega</b>
+    <input id="pedido" placeholder="N.º de pedido (opcional)">
+    <button id="btnAbrir">Abrir cámara</button>
+    <div id="camaraBox" hidden>
+      <video id="video" playsinline muted style="width:100%;border-radius:10px;margin-top:8px"></video>
+      <button id="btnFoto">Tomar y enviar</button>
+      <button id="btnCancelar" style="background:#8886;color:inherit">Cancelar</button>
+    </div>
+    <div style="font-size:13px;opacity:.7;margin-top:8px">La foto va directo a la nube. No se guarda en el celular.</div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// 1) Pega aquí la URL de tu aplicación web de Apps Script (termina en /exec)
+const API = "https://script.google.com/macros/s/AKfycbzSqUuBfWo31hF8VOIO-SyLowcPvQUesVhkRM2dTe6uTQvVokFHpfSWrdhyRrZ3K3soLg/exec";
+const DEMO = API.startsWith("PEGA");
+const CODIGO_PAIS = "57"; // cambia según tu país (57 Colombia, 52 México, 51 Perú...)
+
+const $ = id => document.getElementById(id);
+let mapa, marcas = {}, watchId;
+
+function vista() {
+  const conductor = location.hash === "#conductor";
+  $("vistaMapa").hidden = conductor;
+  $("vistaConductor").hidden = !conductor;
+  $("titulo").textContent = conductor ? "Modo conductor" : "Flota en vivo";
+  $("cambio").textContent = conductor ? "Ver mapa" : "Modo conductor";
+  $("cambio").href = conductor ? "#" : "#conductor";
+  if (!conductor && mapa) setTimeout(() => mapa.invalidateSize(), 50);
+}
+window.addEventListener("hashchange", vista);
+
+// ---------- MAPA (coordinador) ----------
+mapa = L.map("mapa").setView([4.711, -74.072], 11);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(mapa);
+
+const CONECTADO_MS = 90000; // conectado si reportó en los últimos 90 s
+function tabla(lista) {
+  const tb = $("tbody"); tb.innerHTML = "";
+  [...lista].sort((a, b) => String(a.vehiculo).localeCompare(String(b.vehiculo))).forEach(v => {
+    const on = Date.now() - v.fecha < CONECTADO_MS;
+    const tr = tb.insertRow();
+    tr.insertCell().textContent = String(v.vehiculo);
+    tr.insertCell().textContent = on ? "🟢 Conectado" : "⚪ Desconectado";
+    const c = tr.insertCell();
+    if (v.fotoId) {
+      const a = document.createElement("a");
+      a.href = "https://drive.google.com/file/d/" + v.fotoId + "/view"; a.target = "_blank";
+      const i = document.createElement("img");
+      i.src = "https://drive.google.com/thumbnail?id=" + v.fotoId + "&sz=w200";
+      i.style.cssText = "height:56px;border-radius:6px";
+      a.appendChild(i); c.appendChild(a);
+    } else c.textContent = "—";
+  });
+}
+
+function pintar(lista) {
+  tabla(lista);
+  const pts = [];
+  lista.forEach(v => {
+    if (typeof v.lat !== "number") return;
+    const ll = [v.lat, v.lng]; pts.push(ll);
+    if (marcas[v.vehiculo]) marcas[v.vehiculo].setLatLng(ll);
+    else marcas[v.vehiculo] = L.marker(ll).addTo(mapa).bindTooltip(String(v.vehiculo), { permanent: true });
+  });
+  if (pts.length && !pintar.ajustado) { mapa.fitBounds(pts, { padding: [40, 40], maxZoom: 14 }); pintar.ajustado = true; }
+}
+
+async function actualizar() {
+  if (DEMO) {
+    const t = Date.now() / 4000;
+    pintar([
+      { vehiculo: "DEMO-001", fecha: Date.now(), lat: 4.711 + Math.sin(t) * .02, lng: -74.072 + Math.cos(t) * .02 },
+      { vehiculo: "DEMO-002", fecha: Date.now() - 600000, lat: 4.65 + Math.cos(t) * .015, lng: -74.1 + Math.sin(t) * .02 }
+    ]);
+    return;
+  }
+  try { pintar(await (await fetch(API)).json()); } catch (e) { console.error(e); }
+}
+setInterval(actualizar, 5000); actualizar();
+
+// ---------- CONDUCTOR ----------
+async function enviar(datos) {
+  if (DEMO) { console.log("DEMO", datos.tipo); return; }
+  await fetch(API, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(datos) });
+}
+
+$("btnGps").onclick = () => {
+  const vehiculo = $("vehiculo").value.trim();
+  if (!vehiculo) return ($("estado").textContent = "Escribe la placa primero.");
+  if (watchId) { navigator.geolocation.clearWatch(watchId); watchId = null; $("btnGps").textContent = "Iniciar envío de ubicación"; $("estado").textContent = "Detenido."; return; }
+  let ultimo = 0;
+  watchId = navigator.geolocation.watchPosition(p => {
+    if (Date.now() - ultimo < 10000) return; // un envío cada 10 s
+    ultimo = Date.now();
+    enviar({ tipo: "gps", vehiculo, lat: p.coords.latitude, lng: p.coords.longitude });
+    $("estado").textContent = "Ubicación enviada " + new Date().toLocaleTimeString();
+  }, err => $("estado").textContent = "Error GPS: " + err.message, { enableHighAccuracy: true });
+  $("btnGps").textContent = "Detener envío";
+};
+
+// Cámara dentro de la app: la foto no pasa por la galería del celular
+let flujo = null;
+const video = $("video");
+
+async function abrirCamara() {
+  try {
+    flujo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1600 } }, audio: false });
+    video.srcObject = flujo; await video.play();
+    $("camaraBox").hidden = false; $("btnAbrir").hidden = true;
+  } catch (e) { alert("No se pudo abrir la cámara: " + e.message); }
+}
+function cerrarCamara() {
+  if (flujo) flujo.getTracks().forEach(t => t.stop());
+  flujo = null; video.srcObject = null;
+  $("camaraBox").hidden = true; $("btnAbrir").hidden = false;
+}
+$("btnAbrir").onclick = abrirCamara;
+$("btnCancelar").onclick = cerrarCamara;
+
+$("btnFoto").onclick = async () => {
+  const vehiculo = $("vehiculo").value.trim();
+  if (!vehiculo) return alert("Escribe la placa o nombre primero.");
+  const k = Math.min(1, 1200 / Math.max(video.videoWidth, video.videoHeight));
+  const c = document.createElement("canvas");
+  c.width = video.videoWidth * k; c.height = video.videoHeight * k;
+  c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+  const imagen = c.toDataURL("image/jpeg", .75).split(",")[1];
+  $("btnFoto").disabled = true; $("btnFoto").textContent = "Enviando...";
+  try {
+    await enviar({ tipo: "foto", vehiculo, pedido: $("pedido").value, imagen });
+    $("pedido").value = ""; cerrarCamara(); alert("✅ Foto enviada a la nube.");
+  } catch (e) { alert("No se pudo enviar. Revisa la señal e intenta de nuevo."); }
+  $("btnFoto").disabled = false; $("btnFoto").textContent = "Tomar y enviar";
+};
+
+// ---------- INVITAR CONDUCTOR POR WHATSAPP ----------
+$("btnWa").onclick = () => {
+  let tel = $("telConductor").value.replace(/\D/g, "");
+  if (tel.length < 7) return alert("Escribe el celular del conductor.");
+  if (tel.length === 10) tel = CODIGO_PAIS + tel;
+  const id = $("nombreConductor").value.trim() || tel;
+  const enlace = location.origin + location.pathname + "?v=" + encodeURIComponent(id) + "#conductor";
+  const texto = "Hola, soy de coordinación de transporte. Abre este enlace y toca *Iniciar envío de ubicación* para que podamos ver tu ruta: " + enlace;
+  window.open("https://wa.me/" + tel + "?text=" + encodeURIComponent(texto), "_blank");
+};
+
+// Si el conductor abre el enlace, el vehículo ya viene escrito
+const vParam = new URLSearchParams(location.search).get("v");
+if (vParam) $("vehiculo").value = vParam;
+
+vista();
+</script>
+</body>
+</html>
