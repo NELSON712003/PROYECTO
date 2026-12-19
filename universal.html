@@ -1,3 +1,4 @@
+<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
@@ -36,7 +37,7 @@
   <div id="mapa"></div>
   <div class="panel" style="max-width:720px">
     <div class="card" style="overflow-x:auto">
-      <b>Conductores</b>
+      <b>Conductores</b> <small id="ultAct" style="opacity:.6"></small>
       <table>
         <thead><tr><th>Conductor</th><th>Estado</th><th>Última entrega</th></tr></thead>
         <tbody id="tbody"></tbody>
@@ -69,11 +70,11 @@
 <script>
 // 1) Pega aquí la URL de tu aplicación web de Apps Script (termina en /exec)
 const API = "https://script.google.com/macros/s/AKfycbzSqUuBfWo31hF8VOIO-SyLowcPvQUesVhkRM2dTe6uTQvVokFHpfSWrdhyRrZ3K3soLg/exec";
-const DEMO = API.startsWith("PEGAR");
+const DEMO = API.startsWith("PEGA");
 const CODIGO_PAIS = "57"; // cambia según tu país (57 Colombia, 52 México, 51 Perú...)
 
 const $ = id => document.getElementById(id);
-let mapa, marcas = {}, watchId;
+let mapa, marcas = {}, watchId = null;
 
 function vista() {
   const conductor = location.hash === "#conductor";
@@ -97,7 +98,9 @@ function tabla(lista) {
     const on = Date.now() - v.fecha < CONECTADO_MS;
     const tr = tb.insertRow();
     tr.insertCell().textContent = String(v.vehiculo);
-    tr.insertCell().textContent = on ? "🟢 Conectado" : "⚪ Desconectado";
+    const seg = Math.round((Date.now() - v.fecha) / 1000);
+    const hace = v.fecha ? " · hace " + (seg < 120 ? seg + " s" : Math.round(seg / 60) + " min") : "";
+    tr.insertCell().textContent = (on ? "🟢 Conectado" : "⚪ Desconectado") + hace;
     const c = tr.insertCell();
     if (v.fotoId) {
       const a = document.createElement("a");
@@ -112,6 +115,7 @@ function tabla(lista) {
 
 function pintar(lista) {
   tabla(lista);
+  $("ultAct").textContent = "· actualizado " + new Date().toLocaleTimeString();
   const pts = [];
   lista.forEach(v => {
     if (typeof v.lat !== "number") return;
@@ -131,7 +135,10 @@ async function actualizar() {
     ]);
     return;
   }
-  try { pintar(await (await fetch(API)).json()); } catch (e) { console.error(e); }
+  if (actualizar.ocupado) return;
+  actualizar.ocupado = true;
+  try { pintar(await (await fetch(API + "?t=" + Date.now(), { cache: "no-store" })).json()); } catch (e) { console.error(e); }
+  actualizar.ocupado = false;
 }
 setInterval(actualizar, 5000); actualizar();
 
@@ -141,17 +148,30 @@ async function enviar(datos) {
   await fetch(API, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(datos) });
 }
 
+const INTERVALO_MS = 5000; // el conductor reporta cada 5 s
+let ultimaPos = null, timerGps = null, wake = null;
+
+async function mantenerPantalla() { try { wake = await navigator.wakeLock.request("screen"); } catch (e) {} }
+document.addEventListener("visibilitychange", () => { if (watchId !== null && document.visibilityState === "visible") mantenerPantalla(); });
+
 $("btnGps").onclick = () => {
   const vehiculo = $("vehiculo").value.trim();
   if (!vehiculo) return ($("estado").textContent = "Escribe la placa primero.");
-  if (watchId) { navigator.geolocation.clearWatch(watchId); watchId = null; $("btnGps").textContent = "Iniciar envío de ubicación"; $("estado").textContent = "Detenido."; return; }
-  let ultimo = 0;
-  watchId = navigator.geolocation.watchPosition(p => {
-    if (Date.now() - ultimo < 10000) return; // un envío cada 10 s
-    ultimo = Date.now();
-    enviar({ tipo: "gps", vehiculo, lat: p.coords.latitude, lng: p.coords.longitude });
+  if (watchId !== null) {
+    navigator.geolocation.clearWatch(watchId); clearInterval(timerGps);
+    watchId = null; ultimaPos = null; if (wake) wake.release();
+    $("btnGps").textContent = "Iniciar envío de ubicación"; $("estado").textContent = "Detenido."; return;
+  }
+  watchId = navigator.geolocation.watchPosition(
+    p => { ultimaPos = { lat: p.coords.latitude, lng: p.coords.longitude }; },
+    err => $("estado").textContent = "Error GPS: " + err.message,
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+  timerGps = setInterval(() => {
+    if (!ultimaPos) { $("estado").textContent = "Buscando señal GPS..."; return; }
+    enviar({ tipo: "gps", vehiculo, ...ultimaPos });
     $("estado").textContent = "Ubicación enviada " + new Date().toLocaleTimeString();
-  }, err => $("estado").textContent = "Error GPS: " + err.message, { enableHighAccuracy: true });
+  }, INTERVALO_MS);
+  mantenerPantalla(); // mantiene la pantalla encendida para que el GPS no se detenga
   $("btnGps").textContent = "Detener envío";
 };
 
